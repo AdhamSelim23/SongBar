@@ -2,7 +2,6 @@
 #include <unknwn.h>
 #include <uiautomation.h>
 #include <winrt/base.h>
-#include <cstdlib>
 #include <memory>
 #include <thread>
 
@@ -54,26 +53,11 @@ static std::vector<Span> ReadButtons(HWND bar) {
 void FindTaskbarButtons(HWND bar, HWND target, UINT msg) {
     // Off the UI thread: the widget shares input with the taskbar, so waiting on it there could freeze both.
     std::thread([=] {
+        auto spans = std::make_unique<std::vector<Span>>();
         try {
             winrt::init_apartment();
-            auto spans = std::make_unique<std::vector<Span>>(ReadButtons(bar));
-            if (!spans->empty() && PostMessageW(target, msg, 0, reinterpret_cast<LPARAM>(spans.get()))) spans.release();
+            *spans = ReadButtons(bar);
         } catch (const winrt::hresult_error&) {}
+        if (PostMessageW(target, msg, 0, reinterpret_cast<LPARAM>(spans.get()))) spans.release();
     }).detach();
-}
-
-int NearestFree(int wanted, int width, int maxX, const std::vector<Span>& spans, int fallback) {
-    int best = fallback, bestDistance = -1;
-    auto consider = [&](int x) {
-        if (x < 0 || x > maxX) return;
-        for (const Span& s : spans)
-            if (x < s.right && x + width > s.left) return;
-        const int distance = std::abs(x - wanted);
-        if (bestDistance < 0 || distance < bestDistance) { best = x; bestDistance = distance; }
-    };
-    consider(wanted);
-    consider(0);
-    consider(maxX);
-    for (const Span& s : spans) { consider(s.right); consider(s.left - width); }
-    return best;
 }

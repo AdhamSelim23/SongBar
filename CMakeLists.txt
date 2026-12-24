@@ -17,3 +17,5 @@ target_link_libraries(taskbar_test user32 gdi32 dwmapi)
 
 add_executable(media_test tests/media_test.cpp)
 target_link_libraries(media_test windowsapp)
+
+add_executable(placement_test tests/placement_test.cpp)

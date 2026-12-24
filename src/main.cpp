@@ -8,10 +8,11 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <utility>
 
 static constexpr UINT WM_APP_MEDIA = WM_APP + 1, WM_APP_LAYOUT = WM_APP + 2, WM_APP_TRAY = WM_APP + 3,
                       WM_APP_BUTTONS = WM_APP + 4;
-static constexpr UINT_PTR kHideTimer = 1, kTrimTimer = 2;
+static constexpr UINT_PTR kHideTimer = 1, kTrimTimer = 2, kButtonsTimer = 3;
 static constexpr UINT kMenuStartup = 1, kMenuExit = 2, kMenuLeft = 10, kMenuTray = 11, kMenuDrag = 12, kMenuIdleTray = 20,
                       kMenuIdleLauncher = 21, kMenuOpen = 22, kMenuBrowsers = 100;
 static constexpr wchar_t kBoxClass[] = L"SongBarWidget", kControllerClass[] = L"SongBarController";
@@ -28,10 +29,13 @@ static bool g_trayIcon, g_layoutPending;
 static int g_hover = -1, g_pressed = -1;
 static bool g_moveMode, g_dragging;  // move mode: the next drag repositions the widget
 static int g_grabX, g_wantedX;
-static std::vector<Span> g_buttons;  // taskbar buttons, refreshed for each drag
+static std::vector<Span> g_buttons;  // Start, search, app and tray buttons, as last looked up
+static bool g_buttonsKnown, g_lookupRunning, g_lookupAgain;
+static UINT g_shellHook;
 
 struct Layout {
     int dpi = 96, x = 0, maxX = 0, w = 0, h = 0;
+    bool fits = true;
     RECT art{}, text{}, btn[3]{};
 };
 static Layout g_layout;
@@ -48,22 +52,6 @@ static Layout ComputeLayout(HWND bar) {
     GetClientRect(bar, &rc);
     l.h = rc.bottom;
     const int art = std::max(1, std::min(px(32), l.h - px(8))), btn = std::min(px(32), l.h);
-    int x = px(8);
-    l.art = {x, (l.h - art) / 2, x + art, (l.h - art) / 2 + art};
-    if (g_view == View::Launcher) {
-        l.btn[0] = l.art;
-        l.w = x + art + px(8);
-    } else {
-        x += art + px(8);
-        const int textWidth = px(130);
-        l.text = {x, 0, x + textWidth, l.h};
-        x += textWidth - px(3);  // the glyphs have built-in padding, so overlap slightly for a ~7px visible gap
-        for (RECT& b : l.btn) {
-            b = {x, (l.h - btn) / 2, x + btn, (l.h - btn) / 2 + btn};
-            x += btn;
-        }
-        l.w = x + px(6);
-    }
 
     // Never go past the system tray.
     int right = rc.right;
@@ -73,11 +61,41 @@ static Layout ComputeLayout(HWND bar) {
         MapWindowPoints(nullptr, bar, reinterpret_cast<POINT*>(&tray), 2);
         right = tray.left;
     }
+    std::vector<Span> taken = FindOtherWidgets(bar);
+    taken.insert(taken.end(), g_buttons.begin(), g_buttons.end());
+    Anchor anchor = Anchor::Right;
+    if (GetPosition() == Position::Custom) anchor = Anchor::Exact;
+    if (GetPosition() == Position::Left && TaskbarLeftIsFree()) anchor = Anchor::Left;
+    const int exactX = px(GetCustomX());
+
+    // Full text if there is room, then shortened text, then no text.
+    const int bare = px(8) + art + px(8) + 3 * btn + px(6), textGap = px(3);
+    Placement p;
+    if (g_view == View::Launcher) {
+        p = Place(taken, right, anchor, exactX, px(8) + art + px(8), px(8) + art + px(8));
+    } else {
+        p = Place(taken, right, anchor, exactX, bare + px(80) - textGap, bare + px(110) - textGap);
+        if (!p.fits) p = Place(taken, right, anchor, exactX, bare, bare);
+    }
+    l.fits = p.fits;
+    l.x = p.x;
+    l.w = p.width;
     l.maxX = std::max(0, right - l.w);
-    int wanted = l.maxX;
-    if (GetPosition() == Position::Custom) wanted = std::min(px(GetCustomX()), l.maxX);
-    if (GetPosition() == Position::Left && TaskbarLeftIsFree()) wanted = 0;
-    l.x = NearestFree(wanted, l.w, l.maxX, FindOtherWidgets(bar), wanted);
+
+    int x = px(8);
+    l.art = {x, (l.h - art) / 2, x + art, (l.h - art) / 2 + art};
+    if (g_view == View::Launcher) {
+        l.btn[0] = l.art;
+    } else {
+        x += art + px(8);
+        const int textWidth = l.w > bare ? l.w - bare + textGap : 0;
+        l.text = {x, 0, x + textWidth, l.h};
+        if (textWidth) x += textWidth - textGap;  // the glyphs have built-in padding, so overlap slightly
+        for (RECT& b : l.btn) {
+            b = {x, (l.h - btn) / 2, x + btn, (l.h - btn) / 2 + btn};
+            x += btn;
+        }
+    }
     return l;
 }
 
@@ -182,7 +200,9 @@ static void Draw() {
     }
 
     if (g_view != View::Launcher) {
-        if (g_state.artist.empty()) {
+        if (l.text.right <= l.text.left) {
+            // no room for text
+        } else if (g_state.artist.empty()) {
             Text(s, mask, l.text, title.h, g_state.title, DT_VCENTER, fg, 1.0f);
         } else if (l.h < px(38)) {
             Text(s, mask, l.text, title.h, g_state.title + L" \x2013 " + g_state.artist, DT_VCENTER, fg, 1.0f);
@@ -210,6 +230,8 @@ static void Draw() {
 
 // ---------------------------------------------------------------- widget window
 
+static void UpdateTrayIcon(bool show);
+
 static void Relayout() {
     HWND bar = Taskbar();
     if (!bar || !g_box || g_dragging) return;
@@ -217,6 +239,22 @@ static void Relayout() {
     MediaSetArtSize(g_layout.art.right - g_layout.art.left);
     SetWindowPos(g_box, HWND_TOP, g_layout.x, 0, g_layout.w, g_layout.h, SWP_NOACTIVATE);
     Draw();
+    // Stay hidden until the icons are known, or if the taskbar is too full; then the tray icon stands in.
+    const bool show = g_buttonsKnown && g_layout.fits && g_view != View::Starting;
+    ShowWindow(g_box, show ? SW_SHOWNA : SW_HIDE);
+    UpdateTrayIcon(g_buttonsKnown && !g_layout.fits);
+}
+
+static void LookUpButtons() {
+    if (!g_box) return;
+    if (g_lookupRunning) { g_lookupAgain = true; return; }
+    g_lookupRunning = true;
+    FindTaskbarButtons(Taskbar(), g_controller, WM_APP_BUTTONS);
+}
+
+// Waits for the taskbar's animation to finish, and turns a burst of changes into one lookup.
+static void LookUpButtonsSoon() {
+    if (g_box) SetTimer(g_controller, kButtonsTimer, 700, nullptr);
 }
 
 static void UpdateTrayIcon(bool show) {
@@ -257,13 +295,16 @@ static void CreateBox() {
     DWORD pid = 0, tid = GetWindowThreadProcessId(bar, &pid);
     g_hook = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, nullptr, OnTaskbarMoved, pid, tid,
                              WINEVENT_OUTOFCONTEXT);
+    RegisterShellHookWindow(g_controller);  // tells us when windows open or close, which moves the icons
+    g_buttonsKnown = false;
     Relayout();
+    LookUpButtons();
 }
 
 // Follows the pointer, but only through places where the widget covers nothing else.
 static void DragTo(int wanted) {
     g_wantedX = wanted;
-    if (g_buttons.empty()) return;  // icon positions not known yet; WM_APP_BUTTONS calls this again
+    if (!g_buttonsKnown) return;  // WM_APP_BUTTONS calls this again
     std::vector<Span> spans = FindOtherWidgets(Taskbar());
     spans.insert(spans.end(), g_buttons.begin(), g_buttons.end());
     const int x = NearestFree(std::clamp(wanted, 0, g_layout.maxX), g_layout.w, g_layout.maxX, spans, g_layout.x);
@@ -273,6 +314,8 @@ static void DragTo(int wanted) {
 }
 
 static void DestroyBox() {
+    DeregisterShellHookWindow(g_controller);
+    KillTimer(g_controller, kButtonsTimer);
     if (g_hook) UnhookWinEvent(g_hook);
     g_hook = nullptr;
     if (g_box) DestroyWindow(g_box);
@@ -296,9 +339,8 @@ static void SetView(View v) {
     } else {
         if (g_box) Relayout();
         else CreateBox();
-        if (g_box) ShowWindow(g_box, SW_SHOWNA);
     }
-    UpdateTrayIcon(v == View::Tray);  // keeps the menu reachable while there is no widget
+    if (v == View::Tray) UpdateTrayIcon(true);  // keeps the menu reachable while there is no widget
 }
 
 static int HitButton(LPARAM l) {
@@ -310,7 +352,7 @@ static int HitButton(LPARAM l) {
 
 static void SetMoveMode(bool on) {
     g_moveMode = on;
-    if (on) FindTaskbarButtons(Taskbar(), g_controller, WM_APP_BUTTONS);
+    if (on) LookUpButtons();
     g_hover = g_pressed = -1;
     Draw();
 }
@@ -391,7 +433,7 @@ static LRESULT CALLBACK BoxProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             g_dragging = true;
             g_grabX = GET_X_LPARAM(l);
             g_wantedX = g_layout.x;
-            FindTaskbarButtons(Taskbar(), g_controller, WM_APP_BUTTONS);  // icons may have changed since
+            LookUpButtons();  // icons may have changed since
             SetCapture(h);
             return 0;
         }
@@ -432,9 +474,14 @@ static LRESULT CALLBACK ControllerProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (g_view != View::Starting) SetView(g_view);
         return 0;
     }
+    if (g_shellHook && m == g_shellHook) {
+        if (w == HSHELL_WINDOWCREATED || w == HSHELL_WINDOWDESTROYED) LookUpButtonsSoon();
+        return 0;
+    }
     switch (m) {
     case WM_APP_MEDIA: {
         std::unique_ptr<MediaState> s(reinterpret_cast<MediaState*>(l));
+        if (s->active && s->title != g_state.title) LookUpButtonsSoon();  // also catches newly pinned apps
         if (s->active) {
             KillTimer(h, kHideTimer);
             g_state = std::move(*s);
@@ -451,6 +498,7 @@ static LRESULT CALLBACK ControllerProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_TIMER:
         KillTimer(h, w);
         if (w == kHideTimer) SetView(IdleView());
+        if (w == kButtonsTimer) LookUpButtons();
         // Once after startup and once after Spotify closes: hand back pages no longer needed.
         if (w == kTrimTimer) SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
         return 0;
@@ -460,8 +508,12 @@ static LRESULT CALLBACK ControllerProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     case WM_APP_BUTTONS: {
         std::unique_ptr<std::vector<Span>> spans(reinterpret_cast<std::vector<Span>*>(l));
-        g_buttons = std::move(*spans);
+        g_lookupRunning = false;
+        if (!spans->empty()) g_buttons = std::move(*spans);  // on failure keep the last known icons
+        g_buttonsKnown = true;
+        if (std::exchange(g_lookupAgain, false)) LookUpButtons();
         if (g_dragging) DragTo(g_wantedX);
+        else Relayout();
         return 0;
     }
     case WM_COMMAND:
@@ -485,9 +537,9 @@ static LRESULT CALLBACK ControllerProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case kMenuOpen: OpenSpotify(); break;
         }
         return 0;
-    case WM_APP_LAYOUT: g_layoutPending = false; Relayout(); return 0;
+    case WM_APP_LAYOUT: g_layoutPending = false; Relayout(); LookUpButtonsSoon(); return 0;
     case WM_SETTINGCHANGE:  // theme or taskbar settings
-    case WM_DISPLAYCHANGE: Relayout(); return 0;
+    case WM_DISPLAYCHANGE: Relayout(); LookUpButtonsSoon(); return 0;
     case WM_POWERBROADCAST:
         if (w == PBT_APMRESUMEAUTOMATIC) MediaRefresh();
         return TRUE;
@@ -517,6 +569,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     RegisterClassW(&c);
 
     g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+    g_shellHook = RegisterWindowMessageW(L"SHELLHOOK");
     g_controller = CreateWindowExW(WS_EX_TOOLWINDOW, kControllerClass, L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
     if (!g_controller) return 1;
     // The first media update decides what to show.

@@ -38,7 +38,7 @@ Right-click the widget, or its tray icon, for the menu:
 ## Known limits
 
 - **Spotify Web is detected by a best guess.** Windows reports which browser is playing, but not which site. SongBar looks for a title, artist, album and a working skip button. Other music sites, such as YouTube Music, can look the same. If that happens, set the browser to **Ignore**; this also hides Spotify Web in that browser.
-- **App icons can grow into the widget.** Dragging avoids everything on the taskbar, but if you leave the widget right beside your app icons, opening more apps can push icons underneath it.
+- **It needs free space.** SongBar keeps clear of your icons and of other apps' taskbar widgets. When space is tight it shortens the song text, then moves to another gap, so it may not stay where you put it. If nothing fits, it hides and leaves a tray icon.
 - **Windows has no official way to add this kind of widget to the Windows 11 taskbar.** SongBar attaches its own window to it, so a Windows update could break it.
 - It appears only on the main display's taskbar.
 
@@ -53,9 +53,10 @@ cmake --build build --config Release
 
 The app is built to `build\Release\SongBar.exe`.
 
-Two small diagnostic tools are built alongside it:
+Three small test tools are built alongside it:
 
 - `media_test.exe` lists what Windows reports as playing and which one SongBar would pick. Include its output when reporting a detection problem, after removing any titles you want to keep private.
+- `placement_test.exe` checks where the widget goes at different display scales.
 - `taskbar_test.exe` puts a plain test box on the taskbar. Right-click the box to close it.
 
 ## How it works
