@@ -5,6 +5,8 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 add_compile_definitions(UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+# Keeps the build folder's path out of the exe.
+add_compile_definitions(WINRT_NO_SOURCE_LOCATION)
 add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/W4> $<$<COMPILE_LANGUAGE:CXX>:/utf-8> $<$<COMPILE_LANGUAGE:CXX>:/permissive->)
 
 add_executable(SongBar WIN32 src/main.cpp src/media.cpp src/obstacles.cpp src/launcher.cpp src/settings.cpp src/app.rc src/app.manifest)
