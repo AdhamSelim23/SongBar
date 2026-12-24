@@ -1,0 +1,22 @@
+1 ICON "app.ico"
+
+1 VERSIONINFO
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "SongBar"
+            VALUE "ProductName", "SongBar"
+            VALUE "OriginalFilename", "SongBar.exe"
+            VALUE "FileVersion", "1.0.0"
+            VALUE "Comments", "Taskbar widget for Spotify. Not affiliated with or endorsed by Spotify."
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 0x04B0
+    END
+END
