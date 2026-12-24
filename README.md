@@ -38,6 +38,7 @@ Right-click the widget, or its tray icon, for the menu:
 ## Known limits
 
 - **Spotify Web is detected by a best guess.** Windows reports which browser is playing, but not which site. SongBar looks for a title, artist, album and a working skip button. Other music sites, such as YouTube Music, can look the same. If that happens, set the browser to **Ignore**; this also hides Spotify Web in that browser.
+- **Another tab can hide Spotify Web.** A browser normally tells Windows about only one tab's media at a time. If a video or stream takes over in another tab, SongBar can't see Spotify, and **Always show** displays the other tab instead. Pausing and replaying Spotify may bring it back. To avoid this, use the Spotify desktop app or play Spotify in a separate browser.
 - **It needs free space.** SongBar keeps clear of your icons and of other apps' taskbar widgets. When space is tight it shortens the song text, then moves to another gap, so it may not stay where you put it. If nothing fits, it hides and leaves a tray icon.
 - **Windows has no official way to add this kind of widget to the Windows 11 taskbar.** SongBar attaches its own window to it, so a Windows update could break it.
 - It appears only on the main display's taskbar.
